@@ -5,7 +5,7 @@ use clap::Parser;
 use inotify::{EventMask, Inotify, StreamExt, WatchMask};
 use tokio::{
     fs,
-    io::{AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
 };
 
 #[derive(Parser, Debug)]
@@ -40,9 +40,18 @@ impl ExplorerState {
             contents.push(b'\n');
         }
 
+        // todo: optimize
         target.seek(SeekFrom::Start(0)).await?;
-        target.write_all(&contents).await?;
-        target.set_len(contents.len() as u64).await?;
+        let mut existing = Vec::new();
+        target.read_to_end(&mut existing).await?;
+
+        if contents != existing {
+            println!("DIFF!");
+            target.seek(SeekFrom::Start(0)).await?;
+            target.write_all(&contents).await?;
+            target.set_len(contents.len() as u64).await?;
+        }
+
         Ok(())
     }
 }
@@ -53,6 +62,7 @@ async fn main() -> Result<()> {
 
     let cwd = args.working_directory.unwrap_or(env::current_dir()?);
     let mut file = fs::File::create_new(&args.file).await?;
+    ExplorerState::from_fs(&cwd).await?.write(&mut file).await?;
 
     let notify = Inotify::init()?;
     notify.watches().add(args.file, WatchMask::MODIFY)?;
@@ -62,9 +72,7 @@ async fn main() -> Result<()> {
 
     while let Some(event) = stream.next().await {
         match event?.mask {
-            EventMask::MODIFY => {
-                ExplorerState::from_fs(&cwd).await?.write(&mut file).await?;
-            }
+            EventMask::MODIFY => ExplorerState::from_fs(&cwd).await?.write(&mut file).await?,
             _ => {}
         }
     }
